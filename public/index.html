@@ -1,0 +1,69 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PlateCheck</title>
+<style>
+:root{color-scheme:light dark;--line:#8886;--go:#2f6b4f}
+body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:auto;padding:1.5rem}
+h1{margin:0}img{max-width:100%;border-radius:8px}
+.item{border-top:1px solid var(--line);padding:.75rem 0}
+select,input{font:inherit;max-width:100%}input[type=number]{width:5rem}
+button,.pick{font:inherit;background:var(--go);color:#fff;border:0;border-radius:8px;padding:.6rem 1rem;cursor:pointer;display:inline-block}
+.total{font-size:2rem;font-weight:700}
+</style>
+<h1>PlateCheck</h1><p>Photograph a meal, then correct the food and weight.</p>
+<p><label>App password <input id="pw" type="password"></label></p>
+<label class="pick">Choose a photo <input id="file" type="file" accept="image/*"></label>
+<p id="status" role="status"></p><img id="preview" alt="Your meal" hidden><div id="items"></div>
+<div id="result" hidden><div class="total" id="total"></div><div id="macros"></div><p><button id="save">Add to today</button></p></div>
+<p id="day"></p>
+<script>
+const $ = id => document.getElementById(id);
+let items = [], current;
+const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
+const key = () => "log-" + new Date().toDateString();
+const read = () => { try { return Number(localStorage.getItem(key())) || 0 } catch { return 0 } };
+const showDay = () => $("day").textContent = `Logged today: ${Math.round(read())} kcal`;
+
+function totals() {
+  const t = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+  for (const i of items) { const m = i.matches[i.pick]; if (m) for (const k in t) t[k] += m[k] * i.grams / 100; }
+  current = t;
+  $("total").textContent = Math.round(t.kcal) + " kcal";
+  $("macros").textContent = `Protein ${Math.round(t.protein)} g, carbs ${Math.round(t.carbs)} g, fat ${Math.round(t.fat)} g`;
+}
+
+function draw() {
+  $("items").replaceChildren(...items.map(i => {
+    const box = el("div", { className: "item" });
+    box.append(el("strong", { textContent: i.name }), el("br"));
+    if (!i.matches.length) { box.append("No USDA match, so this is not counted."); return box; }
+    const sel = el("select", { ariaLabel: "USDA food for " + i.name, onchange: () => { i.pick = +sel.value; totals(); } });
+    sel.append(...i.matches.map((m, n) => el("option", { value: n, textContent: `${m.label} (${Math.round(m.kcal)} kcal per 100 g)` })));
+    const g = el("input", { type: "number", min: 0, value: i.grams, ariaLabel: "Grams of " + i.name, oninput: () => { i.grams = Math.max(0, +g.value); totals(); } });
+    box.append(sel, el("br"), g, " grams");
+    return box;
+  }));
+  $("result").hidden = !items.length; totals();
+}
+
+$("file").onchange = async e => {
+  const file = e.target.files[0]; if (!file) return;
+  items = []; draw(); $("save").disabled = false;
+  $("status").textContent = "Checking your meal…";
+  try {
+    const bmp = await createImageBitmap(file), s = Math.min(1, 768 / Math.max(bmp.width, bmp.height));
+    const c = el("canvas", { width: bmp.width * s, height: bmp.height * s });
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/jpeg", .8);
+    $("preview").src = url; $("preview").hidden = false;
+    const r = await fetch("/analyze", { method: "POST", headers: { "content-type": "application/json", "x-app-password": $("pw").value }, body: JSON.stringify({ image: url.split(",")[1] }) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error);
+    items = data.items.map(i => ({ ...i, pick: 0 })); draw();
+    $("status").textContent = items.length ? "Check each match. Weights are estimates." : "No food found. Try another photo.";
+  } catch (err) { $("status").textContent = err.message; }
+  e.target.value = "";
+};
+$("save").onclick = () => { try { localStorage.setItem(key(), read() + current.kcal) } catch {} $("save").disabled = true; showDay(); };
+showDay();
+try { $("pw").value = localStorage.getItem("pw") || "" } catch {}
+$("pw").oninput = () => { try { localStorage.setItem("pw", $("pw").value) } catch {} };
+</script>
